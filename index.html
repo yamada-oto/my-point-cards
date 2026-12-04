@@ -124,6 +124,12 @@ body.editing .corner,body.editing .edge{display:none}
 .choice button,.brandpick button{background:var(--bg);border-radius:16px;padding:18px 8px;display:flex;
   flex-direction:column;align-items:center;gap:8px;font-weight:500}
 .choice svg{width:34px;height:34px;stroke:var(--accent);fill:none;stroke-width:1.8}
+.card.nocard{background:var(--surface);box-shadow:none;border:2px dashed var(--line)}
+.nocard-body{position:relative;padding:22px 16px;text-align:center;display:flex;flex-direction:column;gap:4px}
+.nocard-body b{font-size:17px}.nocard-body small{color:var(--muted);font-size:12px}
+.nocard-body .x{top:8px;right:8px}
+.brandpick .none{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--muted)}
+.brandpick .none i{width:56px;height:56px;border-radius:14px;border:2px dashed var(--line);display:grid;place-items:center;font-style:normal;font-size:22px}
 .brandpick{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .brandpick img,.brandpick .ph{width:56px;height:56px;border-radius:14px;object-fit:cover}
 .brandpick .ph{display:grid;place-items:center;color:#fff;font-weight:700}
@@ -230,7 +236,7 @@ const BRANDS = {
 };
 const PATTERN = "repeating-linear-gradient(115deg,rgba(255,255,255,.07) 0 2px,transparent 2px 22px),radial-gradient(circle at 110% -10%,rgba(255,255,255,.28),transparent 55%)";
 const KEY = "pointBarcodeApp.v1";
-const VERSION = "2026.11.28-1";
+const VERSION = "2026.12.04-1";
 const PIN = '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg>';
 const blank = () => ({places:[], apps:[], cards:{}, brandIcons:{}, brandUrls:{}});
 let S;
@@ -334,6 +340,11 @@ function render(){
     : `<h1>${esc(p.name)}</h1>`;
   let html = `<div class="wrap${editing?" editing":""}">
     <div class="head">${title}<span class="dist">${d==null?"位置不明":(inRange?"範囲内 · ":"")+fmtDist(d)}</span></div>`;
+  if(!p.point && p.noCard){
+    html += `<div class="card nocard"><div class="nocard-body">
+      <button class="x" data-del-nocard aria-label="ポイントカードなしを解除">✕</button>
+      <b>ポイントカードなし</b><small>この場所は、対応するポイントカードがありません</small></div></div>`;
+  }
   if(p.point){
     const b = BRANDS[p.point], c = S.cards[p.point]||{};
     html += `<div class="card">
@@ -357,7 +368,7 @@ function render(){
         ${appIcon(a)}<span>${esc(a.name)}</span></div>`;
     }).join("") + `</div>`;
   }
-  if((editing || (!p.point && !p.apps.length)) && (p.apps.length < 9 || !p.point)) html += `<button class="plus" id="plusBelow" aria-label="追加">＋</button>`;
+  if((editing || (!p.point && !p.noCard && !p.apps.length)) && (p.apps.length < 9 || !p.point)) html += `<button class="plus" id="plusBelow" aria-label="追加">＋</button>`;
   html += `</div>`;
   stage.innerHTML = html;
   if(p.point && S.cards[p.point]?.number) drawBarcode(document.getElementById("bc"), S.cards[p.point], 2, 84);
@@ -432,6 +443,9 @@ function bindPlace(p){
   if(cp) pressable(cp, {tap:()=>editing?openEdit(p,{kind:"point"}):showBright(p.point), long:enterEdit});
   stage.querySelector("[data-del-point]")?.addEventListener("click", async ()=>{
     if(await ask(`${BRANDS[p.point].name}をこの場所から削除しますか？`, "削除")){ p.point=null; save(); render(); }
+  });
+  stage.querySelector("[data-del-nocard]")?.addEventListener("click", async ()=>{
+    if(await ask("「ポイントカードなし」の表示を解除しますか？", "解除")){ p.noCard=false; save(); render(); }
   });
   stage.querySelectorAll("[data-del-app]").forEach(b=>b.addEventListener("click", async ()=>{
     const a=S.apps.find(x=>x.id===b.dataset.delApp);
@@ -532,12 +546,18 @@ function openAdd(p){
 
 function openBrandPicker(p){
   const draw=()=>openSheet(`<h2>ポイントカードを選ぶ</h2>
-    <div class="brandpick">${Object.keys(BRANDS).map(k=>`<button data-b="${k}">${brandIcon(k)}<span>${esc(BRANDS[k].short)}</span></button>`).join("")}</div>
-    <p class="note">アイコンは App Store から取得しています。</p>`);
-  const bind=()=>body.querySelectorAll("[data-b]").forEach(b=>b.onclick=()=>{
+    <div class="brandpick">${Object.keys(BRANDS).map(k=>`<button data-b="${k}">${brandIcon(k)}<span>${esc(BRANDS[k].short)}</span></button>`).join("")}
+      <button class="none" id="noCard"><i>―</i><span>カードなし</span></button></div>
+    <p class="note">「カードなし」は、この場所で使えるポイントカードがないときに選びます。初めての場所と見分けられます。</p>`);
+  const bind=()=>{ body.querySelectorAll("[data-b]").forEach(b=>b.onclick=()=>{
     const k=b.dataset.b;
     if(S.cards[k]){ finishPoint(p,k); } else openCardForm(p,k);
   });
+  const nc=$("#noCard"); if(nc) nc.onclick=()=>{
+    const pl=ensurePlace(p); if(!pl) return;
+    if(!p && pos){ pl.lat=pos.lat; pl.lng=pos.lng; }
+    pl.point=null; pl.noCard=true; save(); closeSheet(); render(); toast("「ポイントカードなし」にしました");
+  }; };
   draw(); bind();
   ensureBrandIcons().then(ch=>{ if(ch && sheet.classList.contains("on") && $(".brandpick")){ draw(); bind(); } });
 }
@@ -564,7 +584,7 @@ function openCardForm(p,k){
 function finishPoint(p,k){
   const pl=ensurePlace(p); if(!pl) return;
   if(!p && pos){ pl.lat=pos.lat; pl.lng=pos.lng; } // 登録時点の位置を記録
-  pl.point=k; save(); closeSheet(); render(); toast(BRANDS[k].short+"を登録しました");
+  pl.point=k; pl.noCard=false; save(); closeSheet(); render(); toast(BRANDS[k].short+"を登録しました");
 }
 
 /* アプリ選択 */
@@ -740,7 +760,7 @@ function openMenu(){
     <button class="btn" id="newPlace">＋ 現在地を新規登録</button>
     <div id="plList" style="display:flex;flex-direction:column;gap:8px">${order.map((p,i)=>{
       const d=pos?dist(pos,p):null;
-      const sub=[p.point?BRANDS[p.point].short:null, p.apps.length?`アプリ${p.apps.length}`:null].filter(Boolean).join(" ・ ")||"未設定";
+      const sub=[p.point?BRANDS[p.point].short:(p.noCard?"カードなし":null), p.apps.length?`アプリ${p.apps.length}`:null].filter(Boolean).join(" ・ ")||"未設定";
       return `<div class="swipe ${cur&&cur.id===p.id?"cur":""}" data-i="${i}">
         <button class="act act-edit">編集</button><button class="act act-del">削除</button>
         <div class="row" role="button"><div class="pin">${PIN}</div><span class="t"><b>${esc(p.name)}</b><small>${sub}</small></span><small style="color:var(--muted);font-variant-numeric:tabular-nums">${fmtDist(d)}</small></div></div>`;
