@@ -236,7 +236,7 @@ const BRANDS = {
 };
 const PATTERN = "repeating-linear-gradient(115deg,rgba(255,255,255,.07) 0 2px,transparent 2px 22px),radial-gradient(circle at 110% -10%,rgba(255,255,255,.28),transparent 55%)";
 const KEY = "pointBarcodeApp.v1";
-const VERSION = "2026.12.04-1";
+const VERSION = "2026.12.23-1";
 const PIN = '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg>';
 const blank = () => ({places:[], apps:[], cards:{}, brandIcons:{}, brandUrls:{}});
 let S;
@@ -773,6 +773,21 @@ function openMenu(){
         <textarea id="dump" rows="4"></textarea>
         <div class="bar"><button class="btn sub" id="exp">書き出し</button><button class="btn sub" id="imp">読み込み</button></div>
       </div></details>
+    <details><summary class="note">スプレッドシート用に書き出し</summary>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+        <p class="note">登録した場所を「名前・位置・リンク」の3列で書き出します。カード番号やバーコードは書き出しません。コピーしたものを、スプレッドシートのA1セルに貼り付けてください。</p>
+        <textarea id="sheetDump" rows="4" readonly></textarea>
+        <button class="btn sub" id="sheetExp">スプレッドシート用にコピー</button>
+      </div></details>
+    <details><summary class="note">スプレッドシートの作り方</summary>
+      <div class="note" style="margin-top:8px">
+        <p class="note">1. Googleスプレッドシートを新しく作り、1行目に「名前」「位置」「リンク」と入れます（A列・B列・C列）。</p>
+        <p class="note">2. 名前: 店や場所の名前です（例: ローソン 渋谷店 – Ponta）。</p>
+        <p class="note">3. 位置: Googleマップでその場所を長押しすると出る「35.658600, 139.701600」のような数字（緯度, 経度）を貼ります。</p>
+        <p class="note">4. リンク: App Storeのアプリのページで「共有」→「リンクをコピー」したURLか、サイトのURLを貼ります。</p>
+        <p class="note">5. 今の登録をまとめて入れるときは、上の「スプレッドシート用にコピー」を押して、A1セルに貼り付けます。</p>
+        <p class="note">6. 右上の「共有」で「リンクを知っている全員」を「閲覧者」にして、リンクをコピーします。リンクを知っている人は誰でも見られるので、見られて困る場所（自宅など）は入れないでください。</p>
+      </div></details>
     <p class="note" style="text-align:center">バージョン ${VERSION}</p>`);
   $("#newPlace").onclick=()=>{ mode="empty"; closeSheet(); render(); openAdd(null); };
   $("#mgApps").onclick=openAppManager;
@@ -793,11 +808,33 @@ function openMenu(){
     });
   });
   $("#exp").onclick=async()=>{ const t=JSON.stringify(S); $("#dump").value=t; try{await navigator.clipboard.writeText(t); toast("コピーしました");}catch(e){ $("#dump").select(); } };
+  $("#sheetExp").onclick=async()=>{ const t=sheetRows(); $("#sheetDump").value=t; try{await navigator.clipboard.writeText(t); toast("コピーしました");}catch(e){ $("#sheetDump").select(); } };
   $("#imp").onclick=async()=>{
     try{ const d=JSON.parse($("#dump").value); if(!Array.isArray(d.places)) throw 0;
       if(await ask("今のデータを置き換えて読み込みますか？","読み込む")){ S=Object.assign(blank(),d); save(); closeSheet(); locate(true); }
     }catch(e){ toast("読み込めない形式です"); }
   };
+}
+
+/* スプレッドシート用の書き出し: 名前・位置・リンクのタブ区切り。カード番号は含めない */
+const appStoreUrl = id => "https://apps.apple.com/jp/app/id" + id;
+const isWeb = u => /^https:\/\//i.test(u || "");
+const cell = s => String(s ?? "").replace(/[\t\r\n]+/g, " ").trim();
+function sheetRows(){
+  const rows = [["名前","位置","リンク"]];
+  for(const p of S.places){
+    const where = `${(+p.lat).toFixed(6)}, ${(+p.lng).toFixed(6)}`;
+    if(p.point && BRANDS[p.point]){
+      const b = BRANDS[p.point], u = S.brandUrls[p.point];
+      rows.push([`${p.name} – ${b.short}`, where, isWeb(u) ? u : appStoreUrl(b.storeId)]);
+    }
+    for(const id of p.apps||[]){
+      const a = S.apps.find(x=>x.id===id); if(!a) continue;
+      const link = isWeb(a.url) ? a.url : a.storeId ? appStoreUrl(a.storeId) : (a.url || "");
+      rows.push([`${p.name} – ${a.name}`, where, link]);
+    }
+  }
+  return rows.map(r=>r.map(cell).join("\t")).join("\n");
 }
 
 /* ポイントカードの管理 */
