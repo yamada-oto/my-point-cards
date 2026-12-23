@@ -236,7 +236,7 @@ const BRANDS = {
 };
 const PATTERN = "repeating-linear-gradient(115deg,rgba(255,255,255,.07) 0 2px,transparent 2px 22px),radial-gradient(circle at 110% -10%,rgba(255,255,255,.28),transparent 55%)";
 const KEY = "pointBarcodeApp.v1";
-const VERSION = "2026.12.23-1";
+const VERSION = "2026.12.23-2";
 const PIN = '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg>';
 const blank = () => ({places:[], apps:[], cards:{}, brandIcons:{}, brandUrls:{}});
 let S;
@@ -245,7 +245,9 @@ try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || "{}"));
 /* 楽天のカード裏バーコードも同じコーデバー（A+16桁+A）。以前の初期値CODE128なら一度だけ直す */
 if(S.cards && S.cards.rakuten && S.cards.rakuten.format==="CODE128" && !S.fixRakuten){ S.cards.rakuten.format="codabar"; S.fixRakuten=true; save(); }
 if(S.cards && S.cards.ponta && S.cards.ponta.format==="CODE128" && !S.fixPonta){ S.cards.ponta.format="codabar"; S.fixPonta=true; save(); }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast("保存できませんでした"); } }
+var syncTimer, syncBusy;
+function save(){ try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){ toast("保存できませんでした"); } scheduleSync(); }
+function scheduleSync(){ clearTimeout(syncTimer); syncTimer = setTimeout(syncSheet, 1500); }
 const uid = () => Math.random().toString(36).slice(2,10);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -773,6 +775,18 @@ function openMenu(){
         <textarea id="dump" rows="4"></textarea>
         <div class="bar"><button class="btn sub" id="exp">書き出し</button><button class="btn sub" id="imp">読み込み</button></div>
       </div></details>
+    <details><summary class="note">スプレッドシートへ自動で書き出し</summary>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+        <p class="note">一度設定すると、登録や変更のたびにシートのA〜C列を書き直します。シートで直接直した内容は上書きされます。</p>
+        <p class="note">1. パソコンでシートを開き、「拡張機能」→「Apps Script」。</p>
+        <p class="note">2. 最初から入っている内容を消し、下のボタンでコピーしたスクリプトを貼って保存します。</p>
+        <button class="btn sub" id="scriptCopy">スクリプトをコピー</button>
+        <textarea id="scriptDump" rows="4" readonly hidden></textarea>
+        <p class="note">3. 「デプロイ」→「新しいデプロイ」→種類「ウェブアプリ」。実行するユーザーは「自分」、アクセスできるユーザーは「全員」にしてデプロイし、許可します。</p>
+        <p class="note">4. 表示された「ウェブアプリのURL」（末尾が /exec）を下に貼ります。このURLを知っている人はシートを書き換えられるので、人に見せないでください。</p>
+        <input id="apiUrl" type="url" inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(lsGet(API_KEY))}">
+        <button class="btn" id="apiSave">保存して今すぐ書き出す</button>
+      </div></details>
     <details><summary class="note">スプレッドシート用に書き出し</summary>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
         <p class="note">登録した場所を「名前・位置・リンク」の3列で書き出します。カード番号やバーコードは書き出しません。コピーしたものを、スプレッドシートのA1セルに貼り付けてください。</p>
@@ -809,6 +823,14 @@ function openMenu(){
   });
   $("#exp").onclick=async()=>{ const t=JSON.stringify(S); $("#dump").value=t; try{await navigator.clipboard.writeText(t); toast("コピーしました");}catch(e){ $("#dump").select(); } };
   $("#sheetExp").onclick=async()=>{ const t=sheetRows(); $("#sheetDump").value=t; try{await navigator.clipboard.writeText(t); toast("コピーしました");}catch(e){ $("#sheetDump").select(); } };
+  $("#scriptCopy").onclick=async()=>{ try{ await navigator.clipboard.writeText(SHEET_SCRIPT); toast("コピーしました"); }catch(e){ const t=$("#scriptDump"); t.value=SHEET_SCRIPT; t.hidden=false; t.select(); } };
+  $("#apiSave").onclick=()=>{
+    const u=$("#apiUrl").value.trim();
+    if(!u){ lsSet(API_KEY,""); toast("自動書き出しを止めました"); return; }
+    if(!isApiUrl(u)){ toast("シートのURLではなく、/exec で終わるURLを貼ってください"); return; }
+    lsSet(API_KEY,u); if(!S.places.length){ toast("保存しました。場所を登録すると書き出します"); return; }
+    syncSheet(true);
+  };
   $("#imp").onclick=async()=>{
     try{ const d=JSON.parse($("#dump").value); if(!Array.isArray(d.places)) throw 0;
       if(await ask("今のデータを置き換えて読み込みますか？","読み込む")){ S=Object.assign(blank(),d); save(); closeSheet(); locate(true); }
@@ -835,6 +857,38 @@ function sheetRows(){
     }
   }
   return rows.map(r=>r.map(cell).join("\t")).join("\n");
+}
+
+/* スプレッドシートへの自動書き出し（Googleの Apps Script に送る）。送り先URLはこの端末だけに保存し、バックアップには含めない */
+const API_KEY = KEY + ".sheetApi", SENT_KEY = KEY + ".sheetSent";
+const lsGet = k => { try{ return localStorage.getItem(k) || ""; }catch(e){ return ""; } };
+const lsSet = (k,v) => { try{ localStorage.setItem(k,v); }catch(e){} };
+const isApiUrl = u => /^https:\/\/script\.google\.com\/(a\/[^/]+\/)?macros\/(a\/[^/]+\/)?s\/[\w-]+\/exec$/.test(u);
+const SHEET_SCRIPT = `function doPost(e) {
+  const rows = JSON.parse(e.postData.contents).rows;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  sheet.getRange("A:C").clearContent();
+  sheet.getRange(1, 1, rows.length, 3).setNumberFormat("@").setValues(rows);
+  lock.releaseLock();
+  return ContentService.createTextOutput(JSON.stringify({ ok: true }));
+}`;
+/* 戻り値: true=送れた / false=失敗 / null=送る必要なし */
+async function syncSheet(force){
+  const url = lsGet(API_KEY);
+  /* 登録が0件のときは送らない（空のアプリでシートを消さないため） */
+  if(!url || !S.places.length) return null;
+  const tsv = sheetRows();
+  if(!force && tsv === lsGet(SENT_KEY)) return null;
+  if(syncBusy){ scheduleSync(); return null; }
+  syncBusy = true;
+  try{
+    const res = await fetch(url, {method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify({rows:tsv.split("\n").map(r=>r.split("\t"))})});
+    if(!(await res.json()).ok) throw 0;
+    lsSet(SENT_KEY, tsv); toast("スプレッドシートに書き出しました"); return true;
+  }catch(e){ toast("スプレッドシートに書き出せませんでした"); return false; }
+  finally{ syncBusy = false; }
 }
 
 /* ポイントカードの管理 */
@@ -999,8 +1053,8 @@ stage.addEventListener("pointermove",e=>{
 document.addEventListener("touchmove",e=>{ if(e.touches.length>1) e.preventDefault(); },{passive:false});
 
 /* 起動 */
-sortPlaces(); render(); locate(true);
-document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") locate(true); });
+sortPlaces(); render(); locate(true); scheduleSync();
+document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible"){ locate(true); scheduleSync(); } });
 </script>
 </body>
 </html>
